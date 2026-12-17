@@ -1,0 +1,3 @@
+# The workflow checks NVFD out and builds here.
+/nvfd/
+/dist/

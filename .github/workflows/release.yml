@@ -1,0 +1,154 @@
+# Publishes NVFD (https://github.com/Infinirc/nvfd) as .deb packages. Every day it looks for an NVFD release that isn't
+# packaged here yet, builds it, tests it as a running service, and publishes it under NVFD's own tag (README.md).
+name: Release
+
+on:
+  schedule:
+    - cron: '17 6 * * *' # daily, off the hour
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # named, because only then does GitHub add pipefail
+
+env:
+  NVFD: Infinirc/nvfd
+  # Raise this to publish a packaging change for an NVFD release that is already out (README.md).
+  PACKAGE_REVISION: 0
+
+jobs:
+  check:
+    name: Look for a new NVFD release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # for "Keep the schedule on"
+    outputs:
+      build: ${{ steps.next.outputs.build }}
+      tag: ${{ steps.next.outputs.tag }}
+      version: ${{ steps.next.outputs.version }}
+      previous: ${{ steps.next.outputs.previous }}
+      nvfd_tag: ${{ steps.next.outputs.nvfd_tag }}
+      nvfd_commit: ${{ steps.next.outputs.nvfd_commit }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test the decision
+        run: test/next-release-test.sh
+
+      - name: Compare NVFD's newest release with ours
+        id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          nvfd_tag=$(gh api "repos/$NVFD/releases/latest" --jq .tag_name)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name' |
+            scripts/next-release.sh "$nvfd_tag" "$PACKAGE_REVISION" | tee -a "$GITHUB_OUTPUT"
+          # Built by commit, so that every job builds the same source even if the tag moves meanwhile.
+          nvfd_commit=$(gh api "repos/$NVFD/commits/$nvfd_tag" --jq .sha)
+          printf '%s\n' "nvfd_tag=$nvfd_tag" "nvfd_commit=$nvfd_commit" | tee -a "$GITHUB_OUTPUT"
+
+      # GitHub turns a public repository's schedule off after 60 days without activity, and NVFD has gone longer than that
+      # between releases. This push starts no run: GitHub starts none for pushes made with this token.
+      - name: Keep the schedule on
+        if: github.event_name == 'schedule'
+        env:
+          NVFD_TAG: ${{ steps.next.outputs.nvfd_tag }}
+        run: |
+          quiet=$((($(date +%s) - $(git log -1 --format=%ct)) / 86400))
+          if [ "$quiet" -lt 30 ]; then
+            echo "The last commit was $quiet days ago."
+            exit 0
+          fi
+          echo "$(date -u +%F): NVFD's newest release is $NVFD_TAG" >last-check.txt
+          git add last-check.txt
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --message "Checked: NVFD's newest release is $NVFD_TAG"
+          git push origin HEAD:main
+
+  build:
+    name: Build and test (${{ matrix.arch }})
+    needs: check
+    # A push is built and tested even when there is nothing to publish, so that a mistake in it shows now and not at NVFD's
+    # next release.
+    if: needs.check.outputs.build == 'true' || github.event_name == 'push'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      # This job runs NVFD's code, so it gets no credentials.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check out NVFD
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.NVFD }}
+          ref: ${{ needs.check.outputs.nvfd_commit }}
+          path: nvfd
+          persist-credentials: false
+
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libjansson-dev libncursesw5-dev
+
+      - name: Build the package
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: scripts/build-deb.sh nvfd "$VERSION" dist
+
+      - name: Test it as a running service
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: sudo test/test.sh "dist/nvfd_$ARCH.deb"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nvfd_${{ matrix.arch }}
+          path: dist/nvfd_${{ matrix.arch }}.deb
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [check, build]
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+          PREVIOUS: ${{ needs.check.outputs.previous }}
+          NVFD_TAG: ${{ needs.check.outputs.nvfd_tag }}
+          NVFD_COMMIT: ${{ needs.check.outputs.nvfd_commit }}
+        run: |
+          notes="NVFD [$NVFD_TAG](https://github.com/$NVFD/releases/tag/$NVFD_TAG), built from $NVFD@$NVFD_COMMIT."
+          if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$NVFD_TAG" ]; then
+            notes+=" [What changed in NVFD since $PREVIOUS](https://github.com/$NVFD/compare/$PREVIOUS...$NVFD_TAG)."
+          fi
+          gh release create "$TAG" --latest --target "$GITHUB_SHA" --title "$TAG" --notes "$notes" \
+            dist/nvfd_amd64.deb dist/nvfd_arm64.deb
