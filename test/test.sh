@@ -63,6 +63,7 @@ running() { systemctl is-active --quiet nvfd.service; }
 not() { ! "$@"; }
 main_pid() { systemctl show --property MainPID --value nvfd.service; }
 restarted_since() { running && [ "$(main_pid)" != "$1" ]; }
+has_failed() { [ "$(systemctl show --property NRestarts --value nvfd.service)" -gt 0 ]; }
 
 echo "== install $(basename "$deb")"
 rm -rf "$gpu"
@@ -107,6 +108,17 @@ systemctl stop nvfd.service
 check "stopped, it hands the fan back" handed_back
 systemctl start nvfd.service
 check "started, it takes the fan again" within 7 fan_at 30
+
+echo "== a driver that refuses the fan"
+# Whoever installs these packages can only see whether nvfd stays up. That says something about the fan as long as nvfd exits
+# when it can't set it.
+echo 4 >"$gpu/set-error"
+check "refused, it doesn't carry on as if nothing happened" within 12 has_failed
+check "and leaves the fan to the card" handed_back
+rm "$gpu/set-error"
+check "once the driver allows it, it takes the fan again" within 12 fan_at 30
+
+echo "== going away for good"
 apt-get remove --yes --quiet=2 nvfd >/dev/null
 check "removing the package hands the fan back" handed_back
 check "and leaves nothing running" not running

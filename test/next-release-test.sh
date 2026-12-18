@@ -19,9 +19,11 @@ check() {
     fi
 }
 
-# refuse <what> <NVFD's newest tag>: it must exit non-zero and say nothing that a workflow could act on.
+# refuse <what> <NVFD's newest tag> [our tags, space-separated]: it must exit non-zero and say nothing that a workflow could
+# act on.
 refuse() {
-    if got=$(scripts/next-release.sh "$2" 0 </dev/null 2>/dev/null) || [ -n "$got" ]; then
+    # shellcheck disable=SC2086 # one line per tag
+    if got=$(printf '%s\n' ${3:-} | scripts/next-release.sh "$2" 0 2>/dev/null) || [ -n "$got" ]; then
         echo "FAIL  $1"
         echo "      got: ${got:-exit 0}"
         fails=$((fails + 1))
@@ -57,6 +59,8 @@ refuse "no tag" ""
 refuse "a version without the v" 1.2
 refuse "a word instead of a version" vnext
 refuse "a tag with a space" "v1.2 beta"
+refuse "a release that sorts below a beta of itself" v1.2-20270201-000000 "$dec v1.2-beta-20270101-000000"
+refuse "a version that went down" v1.1-20270301-000000 "$dec v1.1.1-20270201-000000"
 
 if [ "$fails" -gt 0 ]; then
     echo "$fails failed"

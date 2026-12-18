@@ -1,7 +1,7 @@
 # nvfd-deb
 
 [NVFD](https://github.com/Infinirc/nvfd) runs the fans of NVIDIA GPUs on a temperature curve, on Linux, without X. Its releases
-carry no binaries. This repo builds each one into `.deb` packages for amd64 and arm64.
+carry no binaries. This repo looks for a new one every day and builds it into `.deb` packages for amd64 and arm64.
 
 It is a build recipe, not a fork: nothing here is a copy of NVFD.
 
@@ -34,6 +34,8 @@ The [workflow](.github/workflows/release.yml) runs every day. When NVFD's newest
 builds it, tests it, and publishes it under the same tag. The package's version is that tag without the `v`.
 
 - **If the build or the test fails, nothing is published,** and the next day's run tries again.
+- **If NVFD's newest release sorts below the newest one here and was never published here, the run fails,** so that somebody
+  looks. That would happen with a 1.2 after a 1.2-beta: apt takes the 1.2 for the older one and wouldn't install it.
 - **Nobody reads NVFD's changes before they are published here.** Each release links to them.
 
 ## What the test checks
@@ -43,7 +45,8 @@ builds it, tests it, and publishes it under the same tag. The package's version 
 - the fan follows a curve, and a changed curve takes effect by itself;
 - a fixed speed set with `nvfd 0 100` holds;
 - NVFD hands the fan back to the driver when it is killed, stopped or removed;
-- NVFD comes back by itself after a crash, and restarts when the package is upgraded.
+- NVFD comes back by itself after a crash, and restarts when the package is upgraded;
+- NVFD exits when the driver refuses the fan. Whoever installs the package can only see whether it stays up.
 
 It can't check NVFD against a real driver, because GitHub's machines have no GPU.
 
@@ -69,6 +72,7 @@ git clone --branch v1.1-20261205-114756 https://github.com/Infinirc/nvfd.git
 docker build --tag nvfd-deb-test --file test/Dockerfile test
 docker run --detach --rm --name nvfd-deb-test --privileged --tmpfs /run --tmpfs /run/lock \
   --volume "$PWD:/repo" --workdir /repo nvfd-deb-test
+docker exec nvfd-deb-test systemctl is-system-running --wait
 docker exec nvfd-deb-test scripts/build-deb.sh nvfd 1.1-20261205-114756 dist
 docker exec nvfd-deb-test sh -c 'apt-get update && test/test.sh dist/nvfd_*.deb'
 docker stop nvfd-deb-test
